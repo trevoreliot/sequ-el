@@ -1,0 +1,129 @@
+#+TITLE: sequ-el Development Roadmap
+#+STARTUP: overview
+#+TODO: TODO IN-PROGRESS BLOCKED | DONE
+
+* Phase 1: Core Daily Driver (SQLite + Local Postgres)
+
+** Milestone 1: Backend RPC Engine, SQLite Adapter & Core Results Grid
+
+*** DONE M1.1 Scaffold repo, uv backend & JSON-RPC 2.0 server
+- [X] Initialize directory layout per =GEMINI.md= (=lisp/=, =backend/=, =tests/=).
+- [X] Create =backend/pyproject.toml= (Python 3.12+, =ruff=, =pytest=, =polars=, =pandas=, =pyarrow=, =xlsxwriter=, =psycopg[binary]=).
+- [X] Implement =rpc.py= with strict =Content-Length= LSP framing on stdin/stdout, stderr-only logging, write-locked stdout, and =ThreadPoolExecutor= dispatch.
+- [X] Implement =task/cancel= registry and =task/progress= notification emitter.
+- [X] Implement =adapters/base.py= (=DatabaseAdapter= ABC + type normalization to closed =kind= set + safe wire serializer for =NULL=, =Decimal=, =NaN=, =datetime=, =bytes=, and =max_cell_chars= truncation).
+- [X] Implement =adapters/sqlite_adapter.py= with =fetchmany(limit + 1)= and =exec_ms= / =fetch_ms= split timing.
+- [X] Write =pytest= suite testing framing, concurrency, cancellation, type normalization, and truncation against a seeded SQLite DB.
+- *Acceptance:* =uv run pytest= passes; running server via stdin pipe handles =connection/connect=, =query/execute=, and =task/cancel= cleanly with zero non-RPC bytes on stdout.
+
+*** DONE M1.2 Elisp JSON-RPC client, minor mode & statement-at-point execution
+- [X] Implement =sequ-el-rpc.el= wrapping built-in =jsonrpc-process-connection= launching =uv run --directory ... python -m sequ_el_server=.
+- [X] Add connection registry (=sequ-el-connections=) supporting lazy secret functions, =:schemas= allowlist, and =:read-only= flag.
+- [X] Implement =sequ-el.el= defining =sequ-el-mode= minor mode hooked into =sql-mode-hook= (verifying folding and font-lock remain unaffected).
+- [X] Implement statement-at-point extraction (respecting ='strings'=, =--= / =/* */= comments, and =$$= dollar quotes) plus =pulse-momentary-highlight-region= flash on execute.
+- [X] Wire Doom localleader bindings (=SPC m c=, =SPC m e=, =SPC m r=, =SPC m b=, =SPC m k=).
+- *Acceptance:* Byte-compile passes with zero warnings; ERT tests verify statement boundary detection across multi-statement buffers with embedded semicolons and comments.
+
+*** DONE M1.3 Custom propertized results grid & 5-query rolling history ring
+- [X] Implement =sequ-el-results.el= defining read-only =sequ-el-results-mode= with buffer-local typed data model (=columns=, =rows=, =sort-state=, =filter-term=).
+- [X] Render monospace padded columns in a single =insert= pass with per-=kind= faces, right-aligned numerics, dim italic =NULL=, and ='sequ-el-cell= text properties.
+- [X] Add frozen column header + status banner in =header-line-format= showing row count (=500/500+=), =exec_ms=, and =fetch_ms=.
+- [X] Implement per-SQL-buffer =ring.el= history (size 5) with 15 MB soft byte-budget eviction preserving SQL/metadata; bind =[/]= to navigate and =g= to re-run evicted slots.
+- [X] Write ERT tests verifying rendering, text properties, and memory-budget eviction behavior.
+- *Acceptance:* Querying 500x30 rows renders in under 20ms; stepping through 5 historical queries and evicting oversized payloads works cleanly.
+
+*** DONE M1.4 Ghostel-style visual status indicator
+- [X] Implement =sequ-el-status.el= with an Elisp task registry keyed by =task_id= updated via incoming =task/progress= notifications.
+- [X] Render braille spinner + elapsed timer in =global-mode-string= (active only while tasks run) plus brief auto-clearing =✓= success and persistent =✗= failure states.
+- [X] Mirror active query spinner inside the results buffer =header-line-format=.
+- [X] Add =sequ-el-cancel-task= (=SPC m k=) sending =task/cancel= and rendering clean =⊘ cancelled= state.
+- *Acceptance:* Long-running SQLite sleep/recursive CTE query animates mode-line spinner smoothly without blocking Emacs input and cancels cleanly.
+
+** Milestone 2: Grid Ergonomics, PostgreSQL Adapter & Safety Guardrails
+
+*** DONE M2.1 Grid sorting, live filtering, yanking & vertical record view
+- [X] Add type-aware client-side column sorting (=s=: ASC -> DESC -> original) pushing =NULL= last and showing =▲/▼= + =[sorted: preview]= badge.
+- [X] Add live preview filtering (=f= filter, =F= clear) across visible rows.
+- [X] Add yank helpers: =y= raw cell (untruncated where available), =Y= row as CSV, =I= column as SQL =IN (...)=, =P= column as Python list.
+- [X] Implement =sequ-el-record.el= for vertical record inspection (=v= shows =Column | Type | Value= table for row at point) and full cell viewer (=RET=).
+- [X] Add ERT tests for numeric/date/NULL sorting, CSV escaping, and =IN (...)= / Python list formatting.
+- *Acceptance:* All grid bindings work smoothly in Evil normal state; sorting 1,000 rows completes in under 15ms.
+
+*** DONE M2.2 PostgreSQL adapter, auth helpers & safety guardrails
+- [X] Implement =backend/src/sequ_el_server/adapters/postgres.py= using =psycopg= v3 with native =conn.cancel()=, =pg_catalog= introspection, and clean error line/column reporting.
+- [X] Implement =backend/src/sequ_el_server/auth.py= supporting =password=, =none=, and =azure_entra= config schema (ready for Phase 2 token provider).
+- [X] Add Elisp credential helper wrappers for =auth-source-pass-get= (Linux =pass=) and macOS Keychain (=security find-generic-password=).
+- [X] Add file-local connection pinning (=-- sequ-el: conn=<id>= in top 10 lines of buffer).
+- [X] Add read-only guardrail (pre-flight DML/DDL detection, =SET TRANSACTION READ ONLY= on Postgres, y/n confirmation on writable connections, hard block on =:read-only t=).
+- *Acceptance:* Integration tests pass against local Postgres (=SEQU_EL_TEST_PG_DSN=); =DROP/DELETE= is blocked on read-only connections and prompted on writable ones.
+
+** Milestone 3: Zero-Latency Autocomplete & Treemacs Explorer
+
+*** DONE M3.1 Local SQLite schema cache & allowlist introspection
+- [X] Implement =backend/src/sequ_el_server/cache.py= storing per-connection schemas, tables, views, functions, and columns (with data types & nullability) in =~/.cache/sequ-el/schema_cache.db=.
+- [X] Implement =schema/get= (cache-only, zero DB hit) and =schema/refresh= (respecting =:schemas= allowlist, emitting =task/progress= notifications).
+- [X] Implement Postgres =pg_catalog= bulk introspection query and SQLite =sqlite_master= / =PRAGMA table_info= introspection.
+- *Acceptance:* Refreshing a local Postgres DB populates SQLite cache in a single round-trip; subsequent =schema/get= returns in under 20ms with DB offline.
+
+*** DONE M3.2 Zero-IPC Corfu CAPF with alias & CTE resolution
+- [X] Implement =sequ-el-capf.el= hydrating an Elisp hash-table cache from =schema/get= / =schema/refresh=.
+- [X] Write context-aware CAPF completing =schema.= -> tables/views, =schema.table.= -> columns, and =alias.= -> columns with data-type annotations (compatible with Corfu).
+- [X] Parse current statement at point for =FROM/JOIN [schema.]table [AS] alias= and =WITH cte AS (...)= definitions.
+- [X] Add =M-x sequ-el-refresh-schema= (=SPC m R=).
+- [X] Write ERT tests covering qualified names, aliases without =AS=, multi-join queries, and CTEs.
+- *Acceptance:* Autocomplete triggers with zero IPC round-trips (<5ms) inside =sql-mode= with Corfu.
+
+*** DONE M3.3 Dedicated Treemacs database explorer & fuzzy table finder
+- [X] Implement =sequ-el-treemacs.el= creating a standalone =*sequ-el Explorer*= side buffer (=lsp-treemacs= pattern) independent of the file project sidebar.
+- [X] Render hierarchy: =Connection -> Schema -> Tables / Views / Functions -> Columns (name : type)= backed strictly by the local cache.
+- [X] Bind node actions: =RET= preview top 500 rows, =y= yank qualified =schema.table=, =r= refresh connection schema, =d= show column metadata summary.
+- [X] Implement =M-x sequ-el-find-table= (=SPC m f=) fuzzy-searching all cached tables/views across the active connection.
+- *Acceptance:* Explorer toggles cleanly via =SPC m t= with Evil navigation and opens previews in =sequ-el-results-mode=.
+
+** Milestone 4: Streaming Full-Query Exports & Column Profiling
+
+*** DONE M4.1 Backend streaming exports (csv, txt, xlsx, pkl, parquet)
+- [X] Implement =backend/src/sequ_el_server/exporter.py= running on a dedicated short-lived worker connection so interactive queries remain unblocked.
+- [X] Support =.csv=, =.txt= (configurable delimiter), =.xlsx= (=xlsxwriter= with native types & auto-fitted widths), =.pkl= (Pandas DataFrame pickle), and =.parquet= (Polars/PyArrow).
+- [X] Emit periodic =task/progress= notifications (e.g., every 10,000 rows written) and honor =task/cancel= mid-export.
+- [X] Wire =M-x sequ-el-export= (=SPC m x= in =sql-mode=, =x= in results grid) prompting for format, scope (full query vs. preview limit), and output path.
+- [X] Add =pytest= round-trip verification reading back generated =.csv=, =.xlsx=, =.pkl=, and =.parquet= files and checking types + row counts.
+- *Acceptance:* Exporting a 50k-row query streams smoothly with live spinner progress and produces valid typed files readable in Python.
+
+*** DONE M4.2 One-key column profiler
+- [X] Add client-side column profile (=p= in results grid) computing row count, null count/%, distinct count, numeric min/max/mean/median, and top-5 frequent values over fetched rows.
+- [X] Add server-side profile option (=C-u p=) executing a targeted aggregate query when profiling a single base table or subquery.
+- [X] Render stats in a clean side popup buffer in =sequ-el-record.el=.
+- *Acceptance:* Pressing =p= on numeric, string, and date columns produces accurate summary metrics immediately.
+
+* Phase 2: Enterprise Dialects & Query Tuning
+
+** Milestone 5: MSSQL, Oracle & Azure Fabric Adapters
+
+*** DONE M5.1 MSSQL adapter (pyodbc + ODBC Driver 18)
+- [X] Implement =adapters/mssql.py= using =pyodbc= with =sys.schemas=, =sys.objects=, =sys.columns=, =sys.types= bulk catalog introspection filtered by =:schemas= allowlist.
+- [X] Support =cursor.cancel()=, =datetime2=/=uniqueidentifier=/=decimal= normalization, and read-only session enforcement.
+- [X] Add unit tests mocking =pyodbc= cursor metadata + optional live integration test hook (=SEQU_EL_TEST_MSSQL_DSN=).
+
+*** DONE M5.2 Oracle thin-mode adapter (python-oracledb)
+- [X] Implement =adapters/oracle.py= using pure-Python =oracledb= thin mode (zero Instant Client dependency).
+- [X] Implement =ALL_OBJECTS= / =ALL_TAB_COLUMNS= introspection filtered by owner allowlist and handle =CLOB=/=NUMBER=/=DATE= serialization cleanly.
+- [X] Support =conn.cancel()= and read-only transaction guard (=SET TRANSACTION READ ONLY=).
+
+*** DONE M5.3 Azure Fabric adapter & Microsoft Entra ID token provider
+- [X] Extend =auth.py= with =azure-identity= (=AzureCliCredential=, =InteractiveBrowserCredential=, =DefaultAzureCredential=) targeting scope =https://database.windows.net/.default=.
+- [X] Implement =adapters/fabric.py= subclassing =MSSQLAdapter=, packing UTF-16-LE access token struct into =attrs_before={1256: token_struct}=.
+- [X] Implement silent token expiry detection + automatic reconnect emitting =connection/status= (=reauthenticating= -> =connected=) to Emacs.
+
+** Milestone 6: Query Tuning & Parameterized ETL Workflows
+
+*** DONE M6.1 Dialect-aware EXPLAIN & EXPLAIN ANALYZE
+- [X] Implement =query/explain= across Postgres (=EXPLAIN (BUFFERS, FORMAT TEXT)= / =ANALYZE=), SQLite (=EXPLAIN QUERY PLAN=), MSSQL/Fabric (=SHOWPLAN_TEXT= / =STATISTICS IO, TIME=), and Oracle (=DBMS_XPLAN.DISPLAY=).
+- [X] Bind =SPC m E= (estimate) and =C-u SPC m E= (analyze, with confirmation prompt) displaying formatted plan output in a dedicated buffer.
+
+*** DONE M6.2 Bind parameter prompting for ETL scripts
+- [X] Detect unbound named parameters (=:param=, =@param=, =%(param)s=) in =lexer.py= while ignoring Postgres casts (=::int=) and string literals.
+- [X] Prompt for parameter values in the Emacs minibuffer with per-buffer value memory and pass them safely through =query/execute= and =query/export=.
+
+*** DONE M6.3 Interactive task drawer & multi-task management
+- [X] Build a =completing-read= / transient task drawer (bound to clicking the mode-line badge or =SPC m T=) listing running and recent tasks with elapsed time, connection, and one-key cancel/log inspection.

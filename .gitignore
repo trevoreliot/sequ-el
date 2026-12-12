@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Emacs
+*.elc
+*~
+\#*\#
+.#*
+
+# OS / Local
+.DS_Store
+*.db
+*.sqlite
+*.sqlite3
